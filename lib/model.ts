@@ -362,6 +362,9 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
   for (const slug of snapshot.watchlist) {
     if (!seen.has(slug)) return `watchlist slug ${slug} is missing from the board`;
   }
+  if (board.length >= 2 && board.every((row) => row.implied_value_usd === board[0]!.implied_value_usd)) {
+    return 'every row carries the same implied value, so the board ranks nothing';
+  }
   return null;
 }
 
