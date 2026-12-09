@@ -50,6 +50,10 @@ export interface ModelConstants {
   maturity_range: number;
   maturity_days: number;
   unknown_age_days: number;
+  chain_base: number;
+  chain_step: number;
+  category_base: number;
+  category_step: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -61,13 +65,17 @@ export const MODEL: ModelConstants = {
   maturity_range: 0.4,
   maturity_days: 1095,
   unknown_age_days: 365,
+  chain_base: 0.95,
+  chain_step: 0.05,
+  category_base: 0.9,
+  category_step: 0.2,
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-1';
+export const MODEL_VERSION = 'radar-2';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
-export const EARLY_ROWS = 160;
+export const EARLY_ROWS = 1000;
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -100,6 +108,11 @@ export interface BoardRow {
     growth_pct: number;
     growth_multiplier: number;
     maturity_multiplier: number;
+    chain_multiplier: number;
+    category_multiplier: number;
+    category_rank: number;
+    category_size: number;
+    chain_count: number;
     age_days: number | null;
   };
   farm_steps: string[];
@@ -120,6 +133,11 @@ export interface RadarRow {
   implied_value_usd: number;
   growth_multiplier: number;
   maturity_multiplier: number;
+  chain_multiplier: number;
+  category_multiplier: number;
+  category_rank: number;
+  category_size: number;
+  chain_count: number;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -173,16 +191,50 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 }
 
 /** The three multipliers and the implied value one protocol gets under `model`. */
-export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: ModelConstants): { implied: number; growthPct: number; growthMult: number; maturityMult: number; age: number | null } {
+export function chainFactor(protocol: SnapshotProtocol, model: ModelConstants): number {
+  return model.chain_base + model.chain_step * Math.min(protocol.chains.length, 3);
+}
+
+export function categoryFactor(rank: number, size: number, model: ModelConstants): number {
+  const pct = size > 1 ? (size - rank) / (size - 1) : 0.5;
+  return model.category_base + model.category_step * pct;
+}
+
+export function impliedValue(
+  protocol: SnapshotProtocol,
+  asOf: string,
+  model: ModelConstants,
+  catRank = 1,
+  catSize = 1,
+): { implied: number; growthPct: number; growthMult: number; maturityMult: number; chainMult: number; catMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
   const ageForModel = age ?? model.unknown_age_days;
   const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
+  const chainMult = chainFactor(protocol, model);
+  const catMult = categoryFactor(catRank, catSize, model);
   const base = protocol.tvl_usd * model.base_multiple;
-  const implied = Math.max(1, Math.round(base * growthMult * maturityMult));
-  return { implied, growthPct, growthMult, maturityMult, age };
+  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * chainMult * catMult));
+  return { implied, growthPct, growthMult, maturityMult, chainMult, catMult, age };
+}
+
+/** Rank of each protocol by TVL inside its own category (1 = largest in category). */
+export function categoryRanks(protocols: SnapshotProtocol[]): Map<string, { rank: number; size: number }> {
+  const byCat = new Map<string, SnapshotProtocol[]>();
+  for (const p of protocols) {
+    const key = p.category ?? 'Other';
+    const arr = byCat.get(key) ?? [];
+    arr.push(p);
+    byCat.set(key, arr);
+  }
+  const out = new Map<string, { rank: number; size: number }>();
+  for (const arr of byCat.values()) {
+    const sorted = [...arr].sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
+    sorted.forEach((p, i) => out.set(p.slug, { rank: i + 1, size: sorted.length }));
+  }
+  return out;
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -229,9 +281,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     .slice(0, EARLY_ROWS);
   for (const p of early) chosen.set(p.slug, p);
 
+  const catRanks = categoryRanks([...chosen.values()]);
   const scored = [...chosen.values()].map((p) => {
-    const { implied, growthPct, growthMult, maturityMult, age } = impliedValue(p, snapshot.as_of, model);
-    return { p, implied, growthPct, growthMult, maturityMult, age };
+    const cr = catRanks.get(p.slug) ?? { rank: 1, size: 1 };
+    const { implied, growthPct, growthMult, maturityMult, chainMult, catMult, age } = impliedValue(p, snapshot.as_of, model, cr.rank, cr.size);
+    return { p, implied, growthPct, growthMult, maturityMult, chainMult, catMult, catRank: cr.rank, catSize: cr.size, age };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
@@ -254,6 +308,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       growth_pct: s.growthPct,
       growth_multiplier: round4(s.growthMult),
       maturity_multiplier: round4(s.maturityMult),
+      chain_multiplier: round4(s.chainMult),
+      category_multiplier: round4(s.catMult),
+      category_rank: s.catRank,
+      category_size: s.catSize,
+      chain_count: s.p.chains.length,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
@@ -309,46 +368,86 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
 }
 
 /**
- * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived from
- * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
+ * A protocol's farm plan: six steps, each an action with a cost and a time. Every step names
+ * the protocol, its main chain, its category action and its own capital and hold, so two
+ * protocols in different categories or on different chains never share a plan word for word.
+ * The plan is derived from the protocol's own record (category, chains, TVL, age), never
+ * from a hand-written list of names.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const action = actionFor(p, capital, chain);
+  const weekly = weeklyActionFor(p, capital, chain);
+  const points = pointsActionFor(p, chain);
+  const gas = capital >= 150 ? 8 : capital >= 100 ? 6 : 4;
   return [
     {
-      text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
-      cost: 'under $3 of gas for the first transaction',
+      text: `Open a fresh wallet for ${p.name} on ${chain}, fund it with $${capital} of USDC plus native gas for ${chain}, and keep its seed phrase offline.`,
+      cost: `about $${gas} of gas for the first transaction`,
       time: '5 minutes',
     },
     {
       text: action,
-      cost: `$${capital} of capital and about $${capital >= 150 ? 8 : 4} of gas`,
+      cost: `$${capital} of capital and about $${gas} of gas`,
       time: '15 minutes to set up',
     },
     {
-      text: `Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.`,
+      text: weekly,
       cost: 'about $2 of gas a week',
       time: '10 minutes a week',
     },
     {
-      text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`,
+      text: `Hold the ${p.name} position on ${chain} for at least ${hold} days so the activity is counted in more than one snapshot.`,
       cost: `the $${capital} stays in the position`,
       time: `${hold} days`,
     },
     {
-      text: `Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.`,
+      text: points,
       cost: 'no fee to check, and never pay to claim',
       time: '10 minutes',
     },
     {
-      text: `Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.`,
+      text: `Write the ${chain} wallet, the dates and every ${p.name} transaction in a farm log, then unwind by reversing the position on ${p.name} and checking the ${chain} explorer.`,
       cost: 'nothing but the log',
       time: '5 minutes',
     },
   ];
+}
+
+/** The weekly qualifying action, by category. */
+function weeklyActionFor(p: SnapshotProtocol, capital: number, chain: string): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Each week, top up or rebalance the ${name} supply position on ${chain} by a small amount.`;
+  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Each week, add or remove a small amount of liquidity in the ${name} pool on ${chain}.`;
+  if (c.includes('bridge')) return `Each week, bridge a small amount through ${name} to ${chain} and use it in the app.`;
+  if (c.includes('staking') || c.includes('restak')) return `Each week, check the ${name} staking receipt on ${chain} and restake any rewards.`;
+  if (c.includes('perpetual') || c.includes('derivative')) return `Each week, adjust the ${name} hedge on ${chain} by a small amount.`;
+  if (c.includes('prediction')) return `Each week, settle one market position on ${name} and open the next.`;
+  if (c.includes('curator') || c.includes('allocator')) return `Each week, review the ${name} vault allocation on ${chain} and rebalance if it drifted.`;
+  if (c.includes('stable')) return `Each week, mint or redeem a small amount of the ${name} stable asset on ${chain}.`;
+  if (c.includes('rwa')) return `Each week, check the ${name} yield asset balance on ${chain} and compound it.`;
+  if (c.includes('insurance')) return `Each week, check the ${name} cover on ${chain} is still active.`;
+  return `Each week, make one qualifying action on ${name} on ${chain}, such as a deposit, a swap or a vote.`;
+}
+
+/** The points or rewards check, by category. */
+function pointsActionFor(p: SnapshotProtocol, chain: string): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Before you withdraw, open the ${name} points page for ${chain} lending and claim only from the link it publishes.`;
+  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return `Before you withdraw, open the ${name} LP points page on ${chain} and claim only from the link it publishes.`;
+  if (c.includes('bridge')) return `Before you withdraw, open the ${name} volume page for ${chain} and claim only from the link it publishes.`;
+  if (c.includes('staking') || c.includes('restak')) return `Before you withdraw, open the ${name} staking rewards page on ${chain} and claim only from the link it publishes.`;
+  if (c.includes('perpetual') || c.includes('derivative')) return `Before you withdraw, open the ${name} trading rewards page on ${chain} and claim only from the link it publishes.`;
+  if (c.includes('prediction')) return `Before you withdraw, open the ${name} markets page on ${chain} and claim only from the link it publishes.`;
+  if (c.includes('curator') || c.includes('allocator')) return `Before you withdraw, open the ${name} vault rewards page on ${chain} and claim only from the link it publishes.`;
+  if (c.includes('stable')) return `Before you withdraw, open the ${name} stable rewards page on ${chain} and claim only from the link it publishes.`;
+  if (c.includes('rwa')) return `Before you withdraw, open the ${name} yield page on ${chain} and claim only from the link it publishes.`;
+  if (c.includes('insurance')) return `Before you withdraw, open the ${name} cover page on ${chain} and claim only from the link it publishes.`;
+  return `Before you withdraw, open the ${name} points or rewards page and claim only from the link it publishes.`;
 }
 
 /** The live-token protocols, by market cap, for the dashboard's Live token view. */
@@ -384,6 +483,11 @@ export function radarRow(row: BoardRow): RadarRow {
     implied_value_usd: row.implied_value_usd,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
+    chain_multiplier: row.model.chain_multiplier,
+    category_multiplier: row.model.category_multiplier,
+    category_rank: row.model.category_rank,
+    category_size: row.model.category_size,
+    chain_count: row.model.chain_count,
   };
 }
 

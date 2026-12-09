@@ -33,7 +33,10 @@
     var growthMult = 1 + (growth / 100) * model.growth_weight;
     var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
     var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
-    return Math.max(1, Math.round(row.tvl_usd * model.base_multiple * growthMult * maturity));
+    var chainMult = model.chain_base + model.chain_step * Math.min(row.chain_count || 0, 3);
+    var pct = row.category_size > 1 ? (row.category_size - row.category_rank) / (row.category_size - 1) : 0.5;
+    var catMult = model.category_base + model.category_step * pct;
+    return Math.max(1, Math.round(row.tvl_usd * model.base_multiple * growthMult * maturity * chainMult * catMult));
   }
 
   function el(tag, attrs) {
@@ -87,6 +90,36 @@
     if (c.indexOf('insurance') >= 0) return 'Buy $' + capital + ' of cover from ' + name + ' on ' + chain + ' and keep the policy.';
     return 'Deposit $' + capital + ' of USDC into ' + name + ' on ' + chain + ' and keep the position open.';
   }
+  function weeklyActionFor(p, capital, chain) {
+    var c = (p.category || '').toLowerCase();
+    var name = p.name;
+    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return 'Each week, top up or rebalance the ' + name + ' supply position on ' + chain + ' by a small amount.';
+    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0 || c.indexOf('leveraged farm') >= 0) return 'Each week, add or remove a small amount of liquidity in the ' + name + ' pool on ' + chain + '.';
+    if (c.indexOf('bridge') >= 0) return 'Each week, bridge a small amount through ' + name + ' to ' + chain + ' and use it in the app.';
+    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return 'Each week, check the ' + name + ' staking receipt on ' + chain + ' and restake any rewards.';
+    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'Each week, adjust the ' + name + ' hedge on ' + chain + ' by a small amount.';
+    if (c.indexOf('prediction') >= 0) return 'Each week, settle one market position on ' + name + ' and open the next.';
+    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'Each week, review the ' + name + ' vault allocation on ' + chain + ' and rebalance if it drifted.';
+    if (c.indexOf('stable') >= 0) return 'Each week, mint or redeem a small amount of the ' + name + ' stable asset on ' + chain + '.';
+    if (c.indexOf('rwa') >= 0) return 'Each week, check the ' + name + ' yield asset balance on ' + chain + ' and compound it.';
+    if (c.indexOf('insurance') >= 0) return 'Each week, check the ' + name + ' cover on ' + chain + ' is still active.';
+    return 'Each week, make one qualifying action on ' + name + ' on ' + chain + ', such as a deposit, a swap or a vote.';
+  }
+  function pointsActionFor(p, chain) {
+    var c = (p.category || '').toLowerCase();
+    var name = p.name;
+    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return "Before you withdraw, open the " + name + " points page for " + chain + " lending and claim only from the link it publishes.";
+    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0 || c.indexOf('leveraged farm') >= 0) return "Before you withdraw, open the " + name + " LP points page on " + chain + " and claim only from the link it publishes.";
+    if (c.indexOf('bridge') >= 0) return "Before you withdraw, open the " + name + " volume page for " + chain + " and claim only from the link it publishes.";
+    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return "Before you withdraw, open the " + name + " staking rewards page on " + chain + " and claim only from the link it publishes.";
+    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return "Before you withdraw, open the " + name + " trading rewards page on " + chain + " and claim only from the link it publishes.";
+    if (c.indexOf('prediction') >= 0) return "Before you withdraw, open the " + name + " markets page on " + chain + " and claim only from the link it publishes.";
+    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return "Before you withdraw, open the " + name + " vault rewards page on " + chain + " and claim only from the link it publishes.";
+    if (c.indexOf('stable') >= 0) return "Before you withdraw, open the " + name + " stable rewards page on " + chain + " and claim only from the link it publishes.";
+    if (c.indexOf('rwa') >= 0) return "Before you withdraw, open the " + name + " yield page on " + chain + " and claim only from the link it publishes.";
+    if (c.indexOf('insurance') >= 0) return "Before you withdraw, open the " + name + " cover page on " + chain + " and claim only from the link it publishes.";
+    return "Before you withdraw, open the " + name + " points or rewards page and claim only from the link it publishes.";
+  }
   function stepText(step) {
     var s = step.text + ' Cost: ' + step.cost + '. Time: ' + step.time + '.';
     if (s.length > 600) s = s.slice(0, 596) + '...';
@@ -97,13 +130,14 @@
     var chain = chainOf(p);
     var capital = capitalFor(p);
     var hold = holdDaysFor(p.age_days);
+    var gas = capital >= 150 ? 8 : capital >= 100 ? 6 : 4;
     return [
-      { text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
-      { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + (capital >= 150 ? 8 : 4) + ' of gas', time: '15 minutes to set up' },
-      { text: 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.', cost: 'about $2 of gas a week', time: '10 minutes a week' },
-      { text: 'Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
-      { text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
-      { text: 'Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.', cost: 'nothing but the log', time: '5 minutes' }
+      { text: 'Open a fresh wallet for ' + p.name + ' on ' + chain + ', fund it with $' + capital + ' of USDC plus native gas for ' + chain + ', and keep its seed phrase offline.', cost: 'about $' + gas + ' of gas for the first transaction', time: '5 minutes' },
+      { text: actionFor(p, capital, chain), cost: '$' + capital + ' of capital and about $' + gas + ' of gas', time: '15 minutes to set up' },
+      { text: weeklyActionFor(p, capital, chain), cost: 'about $2 of gas a week', time: '10 minutes a week' },
+      { text: 'Hold the ' + p.name + ' position on ' + chain + ' for at least ' + hold + ' days so the activity is counted in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
+      { text: pointsActionFor(p, chain), cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
+      { text: 'Write the ' + chain + ' wallet, the dates and every ' + p.name + ' transaction in a farm log, then unwind by reversing the position on ' + p.name + ' and checking the ' + chain + ' explorer.', cost: 'nothing but the log', time: '5 minutes' }
     ].map(stepText);
   }
 
@@ -287,9 +321,9 @@
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       el('div', { class: 'formula' },
-        'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') )'
+        'implied = round( tvl_usd x ' + m.base_multiple + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (' + m.chain_base + ' + ' + m.chain_step + ' x min(chains, 3)) x (' + m.category_base + ' + ' + m.category_step + ' x category_percentile) )'
       ),
-      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown.' })
+      el('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. Chain spread counts how many chains a protocol runs on, and category position counts where its TVL sits inside its own category, so a leader in a small category can outrank a follower in a big one. The early radar is every pre-token protocol below the watchlist floor, and the live-token protocols are set aside with their market caps shown.' })
     );
   }
 
@@ -319,6 +353,8 @@
         el('div', null, el('span', { text: 'Age with no token' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Growth multiplier' }), el('b', { class: 'num', text: String(row.growth_multiplier) })),
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
+        el('div', null, el('span', { text: 'Chain multiplier (' + row.chain_count + ' chains)' }), el('b', { class: 'num', text: String(row.chain_multiplier) })),
+        el('div', null, el('span', { text: 'Category multiplier (rank ' + row.category_rank + ' of ' + row.category_size + ')' }), el('b', { class: 'num', text: String(row.category_multiplier) })),
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(impliedOf(row, DATA.model)) + (impliedOf(row, DATA.model) === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })
